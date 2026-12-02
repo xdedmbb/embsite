@@ -1,0 +1,13 @@
+# 设备映射表独立成文件：换站点可复用同一份 VFD 映射（R-05）
+addressing:
+  - name: vfd.freq
+    describe: 变频器运行频率
+    via: mirror
+    mirror_max_age_ms: 500
+    plc_mirror: "%MW120"
+    route: [plc.eth0]
+    target: { slave: 5, func: 0x03, addr: 0x0100, count: 1, codec: u16 }
+    scale: 0.01
+    unit: Hz
+    access: read
+    safe_range: { min: 0, max: 50 }

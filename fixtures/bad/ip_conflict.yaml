@@ -1,0 +1,29 @@
+# 期望错误码：TOPO_IP_CONFLICT
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: ip
+nodes:
+  host:
+    kind: host
+  plc_a:
+    kind: plc
+    ports:
+      eth0:
+        role: slave
+        ip: "192.168.1.10"
+  plc_b:
+    kind: plc
+    ports:
+      eth0:
+        role: slave
+        ip: "192.168.1.10"
+links:
+  - id: eth-a
+    a: host
+    b: "plc_a.eth0"
+    services:
+      - read
+  - id: eth-b
+    a: host
+    b: "plc_b.eth0"
+    services:
+      - read

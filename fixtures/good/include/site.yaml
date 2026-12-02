@@ -1,0 +1,19 @@
+site: incl
+description: R-05 的 include 示例：站点主文件 + 独立的设备映射表
+nodes:
+  host: { kind: host }
+  plc:
+    kind: plc
+    driver: modbus-tcp
+    ports:
+      eth0: { role: slave, ip: 192.168.1.10, port: 502, unit_id: 1 }
+links:
+  - id: plc-eth
+    a: host
+    b: plc.eth0
+    physical: { transport: ethernet, subnet: 192.168.1.0/24 }
+    protocol: { name: modbus-tcp }
+    services: [read, write]
+
+include:
+  - addressing/vfd.yaml

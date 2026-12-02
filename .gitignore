@@ -74,3 +74,8 @@ desktop.ini
 .env
 .env.*
 config.toml
+
+# 本地工具产生的临时目录（pip 在仓库根跑时会生成）
+pip-*/
+tmp*/
+

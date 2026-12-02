@@ -1,0 +1,26 @@
+# 期望错误码：TOPO_BAD_ADDRESS
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: pts
+nodes:
+  host:
+    kind: host
+  plc:
+    kind: plc
+    ports:
+      eth0:
+        role: slave
+        ip: "192.168.1.10"
+links:
+  - id: eth
+    a: host
+    b: "plc.eth0"
+    services:
+      - read
+addressing:
+  - name: "p.addr"
+    via: direct
+    target:
+      slave: 1
+      func: 3
+      addr: 131071
+      count: 1

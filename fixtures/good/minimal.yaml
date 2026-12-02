@@ -1,0 +1,28 @@
+site: minimal
+nodes:
+  host:
+    kind: host
+  stl:
+    kind: probe
+    backend: stlink
+  mcu:
+    kind: mcu
+    ports:
+      swd:
+        role: slave
+links:
+  - id: usb-dbg
+    a: host
+    b: stl
+  - id: swd
+    a: stl
+    b: "mcu.swd"
+    physical:
+      transport: swd
+    protocol:
+      name: cmsis-dap
+      speed_khz: 4000
+    services:
+      - flash
+      - reset
+      - mem

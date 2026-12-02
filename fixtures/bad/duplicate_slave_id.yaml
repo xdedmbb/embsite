@@ -1,0 +1,50 @@
+# 期望错误码：TOPO_DUPLICATE_SLAVE_ID
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: dup-slave
+nodes:
+  host:
+    kind: host
+  plc:
+    kind: plc
+    ports:
+      rs485:
+        role: master
+        baud: 19200
+  vfd:
+    kind: device
+    ports:
+      rs485:
+        role: slave
+        baud: 19200
+        slave_id: 5
+  meter:
+    kind: device
+    ports:
+      rs485:
+        role: slave
+        baud: 19200
+        slave_id: 5
+links:
+  - id: to-plc
+    a: host
+    b: plc
+    services:
+      - read
+  - id: bus-vfd
+    a: "plc.rs485"
+    b: "vfd.rs485"
+    physical:
+      transport: rs485
+      segment: rs485_1
+      baud: 19200
+    services:
+      - read
+  - id: bus-meter
+    a: "plc.rs485"
+    b: "meter.rs485"
+    physical:
+      transport: rs485
+      segment: rs485_1
+      baud: 19200
+    services:
+      - read

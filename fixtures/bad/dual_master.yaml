@@ -1,0 +1,33 @@
+# 期望错误码：TOPO_DUAL_MASTER
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: dual
+nodes:
+  host:
+    kind: host
+  plc:
+    kind: plc
+    ports:
+      rs485:
+        role: master
+        baud: 19200
+  rig:
+    kind: device
+    ports:
+      rs485:
+        role: master
+        baud: 19200
+links:
+  - id: to-plc
+    a: host
+    b: plc
+    services:
+      - read
+  - id: bus
+    a: "plc.rs485"
+    b: "rig.rs485"
+    physical:
+      transport: rs485
+      segment: rs485_1
+      baud: 19200
+    services:
+      - read

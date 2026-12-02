@@ -1,0 +1,21 @@
+# 期望错误码：TOPO_PARAM_MISMATCH
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: mismatch
+nodes:
+  host:
+    kind: host
+  mcu:
+    kind: mcu
+    ports:
+      usart0:
+        role: slave
+        baud: 115200
+links:
+  - id: vcp
+    a: host
+    b: "mcu.usart0"
+    physical:
+      transport: usb
+      baud: 9600
+    services:
+      - console

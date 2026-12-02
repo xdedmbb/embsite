@@ -6,10 +6,33 @@
 > 做成「可执行文件 + 纯文本技能库」。任何能跑 shell、能读 JSON、能看退出码的 agent 都能用；
 > 没有硬件也能在 CI 里验证。
 
-**状态：设计定稿，M0 开发中。**
+**状态：设计定稿 v0.6；M0 骨架已落地（core 零依赖：site 图 / validate / 退出码 / selftest）。**
 
 - 设计全文 → [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - 图解（表结构 / 关联查询 / FTS5 / safety.mode / addressing） → [`docs/VISUAL-GUIDE.md`](docs/VISUAL-GUIDE.md)
+- 设计评审（含 R-01~R-31 问题清单） → [`docs/REVIEWS/2026-11-28-design-review.md`](docs/REVIEWS/2026-11-28-design-review.md)
+
+## 现在就能跑（零依赖）
+
+只装 Python ≥3.11，**不需要任何 pip 包**：
+
+```bash
+git clone <repo> && cd embsite
+export PYTHONPATH=packages          # 或 pipx install -e .
+
+python -m embsite selftest                    # 无硬件自检
+python -m embsite site validate fixtures/good/line3.yaml
+python -m embsite site validate fixtures/bad/dual_master.yaml   # → exit 35 + TOPO_DUAL_MASTER
+python -m embsite topo path --site fixtures/good/line3.yaml --to mcu --service flash
+python -m embsite doctor --json
+```
+
+已实现的命令：`doctor` / `selftest` / `site validate|show` / `topo path`。
+`flash` / `rtt` / `data` 等尚未实现。
+
+`.yaml` 站点由内置的**严格子集解析器**读取（拒绝锚点、块标量等构造，不猜）；
+需要完整 YAML 语法时再 `pip install PyYAML`，程序会自动优先使用它。
+
 
 ---
 

@@ -1,4 +1,4 @@
-# embsite 图解（配 v0.4 设计文档）
+# embsite 图解（配 ARCHITECTURE.md v0.6）
 
 **用途**：把 v0.4 里最难用文字说清的四件事画出来 —— addressing 要写多长、表结构、关联与查询、FTS5 索引、`safety.mode` 边界。
 

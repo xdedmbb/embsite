@@ -1,0 +1,29 @@
+# 期望错误码：TOPO_BAD_MIRROR_AGE
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: pts
+nodes:
+  host:
+    kind: host
+  plc:
+    kind: plc
+    ports:
+      eth0:
+        role: slave
+        ip: "192.168.1.10"
+links:
+  - id: eth
+    a: host
+    b: "plc.eth0"
+    services:
+      - read
+addressing:
+  - name: "p.stale"
+    via: mirror
+    plc_mirror: "%MW120"
+    route:
+      - "plc.eth0"
+    target:
+      slave: 1
+      func: 3
+      addr: 256
+      count: 1

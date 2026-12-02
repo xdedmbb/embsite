@@ -1,0 +1,33 @@
+# 期望错误码：TOPO_ORPHAN_PORT
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: minimal
+nodes:
+  host:
+    kind: host
+  stl:
+    kind: probe
+    backend: stlink
+  mcu:
+    kind: mcu
+    ports:
+      swd:
+        role: slave
+      usart0:
+        role: slave
+        baud: 115200
+links:
+  - id: usb-dbg
+    a: host
+    b: stl
+  - id: swd
+    a: stl
+    b: "mcu.swd"
+    physical:
+      transport: swd
+    protocol:
+      name: cmsis-dap
+      speed_khz: 4000
+    services:
+      - flash
+      - reset
+      - mem

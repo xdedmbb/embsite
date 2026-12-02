@@ -1,0 +1,98 @@
+site: line3
+description: 三号线测试现场 —— PC 经 SWD 调 MCU、经以太网配 PLC、PLC 经 RS485 带变频器
+
+defaults:
+  timeout_ms: 5000
+
+nodes:
+  host:  { kind: host }
+  stl:   { kind: probe, backend: stlink, sn: 0670FF3435345117 }
+  mcu:
+    kind: mcu
+    chip: stm32f411retx
+    build:
+      backend: platformio
+      env: nucleo_f411re
+      artifact: .pio/build/nucleo_f411re/firmware.elf
+    ports:
+      swd:     { role: slave }
+      usart0:  { role: slave, baud: 115200 }
+      rs485:   { role: master, baud: 19200, parity: even }   # MCU 是这一段的主动方
+  plc:
+    kind: plc
+    driver: modbus-tcp
+    ports:
+      eth0:    { role: slave, ip: 192.168.1.10, port: 502, unit_id: 1 }
+      rs485_1: { role: master, baud: 19200, parity: even, slave_ids: [5, 6] }   # 带 VFD
+      rs485_2: { role: slave,  baud: 19200, parity: even, slave_id: 1 }           # 接 MCU
+  vfd:
+    kind: device
+    driver: modbus-rtu
+    describe: 台达 VFD-M 变频器
+    ports:
+      rs485: { role: slave, slave_id: 5 }
+
+links:
+  - { id: usb-dbg, a: host,      b: stl }
+  - id: swd
+    a: stl
+    b: mcu.swd
+    physical: { transport: swd }
+    protocol: { name: cmsis-dap, speed_khz: 4000 }
+    services: [flash, reset, mem, rtt]
+
+  - id: vcp
+    a: host
+    b: mcu.usart0
+    physical: { transport: usb, via: stl.vcp }        # 板载 ST-Link 虚拟串口
+    match:    { vid: 0x0483, pid: 0x5740 }            # ★ 匹配器，不写 COMx
+    protocol: { name: uart }
+    services: [console, shell]
+
+  - id: plc-eth
+    a: host
+    b: plc.eth0
+    physical: { transport: ethernet, subnet: 192.168.1.0/24 }
+    protocol: { name: modbus-tcp }
+    services: [read, write]
+
+  - id: plc-rs485
+    a: plc.rs485_1
+    b: vfd.rs485
+    physical: { transport: rs485, segment: rs485_1, baud: 19200, parity: even, stop: 1, terminator: true }
+    protocol: { name: modbus-rtu }
+    services: [read]                                   # ★ 只给读；写要走 addressing + 人确认
+    relay: { via: plc }                                # PC 不在这一跳上，必须经 PLC 中转
+
+  - id: mcu-rs485                                     # ★ R-02：原示例缺了这条链路
+    a: mcu.rs485
+    b: plc.rs485_2
+    physical: { transport: rs485, segment: rs485_2, baud: 19200, parity: even, stop: 1, terminator: true }
+    protocol: { name: modbus-rtu }
+    services: [read, write]
+
+addressing:
+  - name: vfd.freq
+    describe: 变频器运行频率
+    via: mirror                            # ★ 必填（R-03）：mirror | proxy | direct
+    mirror_max_age_ms: 500
+    route: [plc.eth0, plc.rs485_1]
+    plc_mirror: "%MW120"
+    target: { slave: 5, func: 0x03, addr: 0x0100, count: 1, codec: u16 }
+    scale: 0.01
+    unit: Hz
+    access: read
+  - name: pls.start
+    describe: MCU 请求启动（MCU 经 RS485 写 PLC 位）
+    via: direct                            # ★ 点对点 RTU，无中转
+    route: [mcu.rs485, plc.rs485_2]
+    target: { slave: 1, func: 0x06, addr: 0x0020, count: 1, codec: u16 }
+    access: write
+    safe_range: { min: 0, max: 1 }
+
+safety:
+  mode: guarded                            # open | guarded | readonly（§5.6.3）
+  guarded_requires: [flash.erase_all, flash.option_bytes, data.write, build.clean]
+  max_flash_per_run: 3
+  # TODO(R-17): 需要 max_flash_per_hour + 冷却，否则 100 run × 3 次照样打硬件
+  forbid_write_when: ["plc.fault"]        # PLC 故障时不接受写

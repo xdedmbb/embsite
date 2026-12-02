@@ -238,6 +238,12 @@ embsite/
 - **Port**：Node 上的一个挂接点（`mcu.swd`、`mcu.usart0`、`plc.eth0`、`plc.rs485_1`、`vfd.rs485`）。
   端口上挂**物理参数**（波特率、校验、IP、slave id、终端电阻…）——因为这些是"线"的属性，不是"设备"的属性。
 - **Link**：连接两个 Port（host 侧可省略 port）。Link 上挂**协议**、**方向/主从角色**、**services**、以及"这一跳是否需要中转"。
+- **Segment（物理段）**：Link 上的一个**纯标注字段** `physical.segment`，声明这条链路接在哪根总线上（`segment: rs485_1`）。
+  一根 RS485 上挂多个从站时会有多条 Link 共享同一个 segment，但图仍然是**点对点的边**——
+  **总线是校验时的派生视图，不是存储概念**（`validate` 用它查双主站 / 波特率不一致 / 终端电阻）。
+  > 为什么不引入 `kind: bus` 的超边：`available(service, from, to)` 的路径代数依赖"一条边连两个端点"，
+  > 一旦出现带 `members[]` 的超边，`topo path` / `topo explain` / relay 语义全都要特判。
+  > `topo show --mermaid` 可以把同 segment 的链路聚合成一根总线渲染，但那只是**渲染投影**。
 
 **services 的求交规则（核心算法）**
 
@@ -246,6 +252,14 @@ available(service, from=host, to=target)
   = ∃ 一条路径 path: from → … → to
     使得 path 上每一条 link 都满足 service ∈ link.services
 ```
+
+> **例外（实现期补的，见文末 v0.6.1）**：**`host ↔ probe` 之间的链路不需要声明 services**。
+> `flash` / `mem` / `rtt` 是**探针**的能力，不是那根 USB 线的能力；要求 USB 线声明
+> `[flash, reset]` 等于把物理接插误当成协议能力。
+> **豁免只对 probe，不对所有 host 链路**——`host ↔ plc.eth0` 本身就是 Modbus TCP 那一跳，
+> `write` 必须在那里声明，否则"能不能写设备"的求交会漏掉一整层。
+> 不加这条例外，本节的示例自相矛盾：`usb-dbg` 没写 services，按原文就烧不了 mcu。
+> 这是"先写代码"的价值：纸面上看不出的规则冲突，跑一次 `topo path` 就露出来了。
 
 举例：要 `read` 变频器 `vfd`，路径 `host → plc.eth0 → plc.rs485_1 → vfd.rs485`。
 - `host↔plc.eth0` 有 `read` ✅
@@ -307,20 +321,33 @@ available(service, from=host, to=target)
 addressing:
   - name: vfd.freq
     describe: 变频器运行频率
+    via: mirror                            # ★ 必填：mirror | proxy | direct（R-03）
     route: [plc.eth0, plc.rs485_1]        # 中转链（可省略，自动求最短路）
-    plc_mirror: "%MW120"                  # PLC 侧镜像（读它是 pc→plc 一跳）
+    plc_mirror: "%MW120"                  # via=mirror 时读它（pc→plc 一跳）
+    mirror_max_age_ms: 500                 # ★ mirror 必填：超过就返回 STALE_MIRROR
     target: { slave: 5, func: 0x03, addr: 0x0100, count: 1, codec: u16 }
     scale: 0.01                            # 原始值 × scale = 工程值
     unit: Hz
     access: read                           # read | write | readwrite
     safe_range: { min: 0, max: 50 }        # ★ 写超范围直接拒绝
+
+  - name: vfd.freq.direct
+    describe: 同一数据的 proxy 取法（PLC 透传，不读镜像，无过期问题）
+    via: proxy                             # PLC 必须支持代理透传，否则 validate 直接拒绝
+    route: [plc.eth0, plc.rs485_1]
+    target: { slave: 5, func: 0x03, addr: 0x0100, count: 1, codec: u16 }
+    scale: 0.01
+    unit: Hz
+    access: read
 ```
 
 效果：
 
 ```bash
 embsite data read  --site line3 --point vfd.freq --json
-# → path:["host","plc.eth0","plc.rs485_1","vfd.rs485"]  raw:1234  value:12.34  unit:"Hz"  latency_ms:41
+# → via:"mirror"  path:["host","plc.eth0"]  raw:1234  value:12.34  unit:"Hz"
+#   age_ms:38  latency_ms:12
+#   镜像超过 mirror_max_age_ms → exit 39 STALE_MIRROR，且该值不得作为断言证据
 embsite data write --site line3 --point vfd.freq --value 25.0 --dry-run   # 默认 dry-run
 embsite data watch --site line3 --point vfd.freq --interval 200ms         # 轮询进事件流
 ```
@@ -359,6 +386,7 @@ addressing:
 ```
 
 **③ 扫表生成**：`embsite data scan --slave 5 --range 0x0100:0x0140 --out addressing/vfd.yaml`
+（生成物是**独立文件**，由 `site.yaml` 的 `include` 引用，见 R-05；换站点可复用同一份设备映射表）
 先扫出所有可读寄存器生成骨架，人只补名字——这正是让 agent 替你干的部分。
 
 **工作量对比（以 80 个寄存器为例）**
@@ -460,7 +488,8 @@ embsite topo explain --site line3 --point vfd.freq   # 逐跳地址换算展开
 | 检查 | 报错 |
 |---|---|
 | 孤立节点（无任何 link） | `TOPO_ORPHAN_NODE` |
-| 同一条 RS485 上出现两个 master | `TOPO_DUAL_MASTER` |
+| 孤儿端口（Node 上声明了 Port，但没有任何 Link 接到它） | `TOPO_ORPHAN_PORT` |
+| 同一 `physical.segment` 上出现两个 `role: master` | `TOPO_DUAL_MASTER` |
 | Link 两端 Port 的波特率/校验不一致 | `TOPO_PARAM_MISMATCH` |
 | 同一 RS485 上 slave_id 重复 | `TOPO_DUPLICATE_SLAVE_ID` |
 | IP 冲突 / 不在声明子网内 | `TOPO_IP_CONFLICT` |
@@ -492,13 +521,14 @@ nodes:
     ports:
       swd:     { role: slave }
       usart0:  { role: slave, baud: 115200 }
-      rs485:   { role: slave, baud: 19200, parity: even }
+      rs485:   { role: master, baud: 19200, parity: even }   # MCU 是这一段的主动方
   plc:
     kind: plc
     driver: modbus-tcp
     ports:
       eth0:    { role: slave, ip: 192.168.1.10, port: 502, unit_id: 1 }
-      rs485_1: { role: master, baud: 19200, parity: even, slave_ids: [5, 6] }
+      rs485_1: { role: master, baud: 19200, parity: even, slave_ids: [5, 6] }   # 带 VFD
+      rs485_2: { role: slave,  baud: 19200, parity: even, slave_id: 1 }           # 接 MCU
   vfd:
     kind: device
     driver: modbus-rtu
@@ -533,14 +563,23 @@ links:
   - id: plc-rs485
     a: plc.rs485_1
     b: vfd.rs485
-    physical: { transport: rs485, baud: 19200, parity: even, stop: 1, terminator: true }
+    physical: { transport: rs485, segment: rs485_1, baud: 19200, parity: even, stop: 1, terminator: true }
     protocol: { name: modbus-rtu }
     services: [read]                                   # ★ 只给读；写要走 addressing + 人确认
     relay: { via: plc }                                # PC 不在这一跳上，必须经 PLC 中转
 
+  - id: mcu-rs485                                     # ★ R-02：原示例缺了这条链路
+    a: mcu.rs485
+    b: plc.rs485_2
+    physical: { transport: rs485, segment: rs485_2, baud: 19200, parity: even, stop: 1, terminator: true }
+    protocol: { name: modbus-rtu }
+    services: [read, write]
+
 addressing:
   - name: vfd.freq
     describe: 变频器运行频率
+    via: mirror                            # ★ 必填（R-03）：mirror | proxy | direct
+    mirror_max_age_ms: 500
     route: [plc.eth0, plc.rs485_1]
     plc_mirror: "%MW120"
     target: { slave: 5, func: 0x03, addr: 0x0100, count: 1, codec: u16 }
@@ -549,14 +588,17 @@ addressing:
     access: read
   - name: pls.start
     describe: MCU 请求启动（MCU 经 RS485 写 PLC 位）
-    route: [mcu.rs485, plc.rs485_1]
+    via: direct                            # ★ 点对点 RTU，无中转
+    route: [mcu.rs485, plc.rs485_2]
     target: { slave: 1, func: 0x06, addr: 0x0020, count: 1, codec: u16 }
     access: write
     safe_range: { min: 0, max: 1 }
 
 safety:
-  require_confirm: [flash.erase_all, flash.option_bytes, data.write, build.clean]
+  mode: guarded                            # open | guarded | readonly（§5.6.3）
+  guarded_requires: [flash.erase_all, flash.option_bytes, data.write, build.clean]
   max_flash_per_run: 3
+  # TODO(R-17): 需要 max_flash_per_hour + 冷却，否则 100 run × 3 次照样打硬件
   forbid_write_when: ["plc.fault"]        # PLC 故障时不接受写
 ```
 
@@ -705,6 +747,7 @@ embsite flash --site line3 --node mcu --image <elf> --verify --json
 | **36** | **OUT_OF_RANGE** | 超出手册/safe_range 边界（**防呆**） | 改参数。这不是权限问题，不要找人 |
 | **37** | **ADDRESSING_UNVERIFIED** | 断言引用了 `confidence != verified` 的映射点 | 先 `addressing verify`，别拿猜的映射跑出假通过 |
 | **38** | **ADDRESSING_CONFLICT** | 多来源合并时地址/量纲冲突且无法自动裁决 | 看 `addressing explain`，人工定位 |
+| **39** | **STALE_MIRROR** | 镜像值超过 `mirror_max_age_ms`，不能代表目标当前状态 | 改用 `via: proxy`/`direct`，或先刷新镜像；**该值不得参与断言** |
 | 40 | SAFETY_REFUSED | 被**部署策略**拒绝（`mode=readonly`，或 `guarded` 下缺 harness 令牌） | 不是"去找人审批"；是这台机器不允许写。如实上报，**不得绕过** |
 
 ---
@@ -897,7 +940,9 @@ class Store(Protocol):
 
 `store/sqlite.py` 是默认实现；将来 `store/postgres.py` 实现同一接口即可，CLI 与 skills 零改动。
 
-**② 表设计保持可移植**：主键用 **UUID**（不用 `AUTOINCREMENT`）；时间存 **ISO-8601 带时区文本**（将来换 `timestamptz` 只改类型）；JSON 字段结构固定；不使用 SQLite 私有语法。迁移时只改 DDL 类型 + 驱动。
+**② 主键与对外标识分离**：主键用 **`INTEGER PRIMARY KEY`（rowid）**，`id` 只在本库内做外键与索引；对外引用另用 **`uuid TEXT NOT NULL UNIQUE`**（jsonl 交换、Obsidian 链接、跨库引用）。
+> **明确放弃「DDL 层面可直接迁 PG」的承诺。** 理由：单人本地工具，rowid 在索引与 join 上的收益是实打实的；而 §6.2.1 已写明「多人才切 PG」，届时迁移路径是 **`Store` 接口 + jsonl 重建**，不是把 DDL 平移过去。
+> 时间存 **ISO-8601 带时区文本**；JSON 字段结构固定；除 FTS5 与 `PRAGMA` 外不使用 SQLite 私有语法。
 
 > 结论：**默认 SQLite 保证"5 分钟跑起来"，Store 接口保证"将来能上 PG"。** 这两件事不冲突——真正会毁掉可迁移性的不是选了 SQLite，而是让 SQL 方言散落在业务代码里。
 
@@ -923,6 +968,8 @@ events_fts                                                -- FTS5 全文索引�
 五个设计要点：
 
 1. **`sites.snapshot` 存 yaml 原文**。半年后你改了 site，仍能用当时的现场图解释当时的行为——这是"证据"的必要条件。
+   **一旦支持 `include`（R-05），这条必须升级**：`snapshot` 要存**所有被 include 的文件原文**（一个 `{路径: 原文}` 的 map），`digest` 按**解析后的配置图**计算，而不是按主文件字节算。
+   否则 snapshot 只存主文件就丢了 addressing，证据链比改之前更弱。
 2. **`artifacts` 内容寻址**。同一个 ELF 烧 50 次只存一份；trace / 日志导出也去重。
 3. **`runs.client` / `session` / `safety_mode`**。事后可查"这条记录是谁、在什么策略下调的"。
 4. **`streams` 把原始日志挡在 `events` 之外**（§5.4）。事件表恒定小，是"查询永远快"的前提。
@@ -1027,7 +1074,7 @@ fts:
     only_failed: true           # ★ 只索引失败 run：→ 7.9%
 ```
 
-> **同时修正本版的错误估计**：§4.2 曾写"宽索引体积约为原始日志的 1/3~1/2"，实测是 **111%**（contentless）。估算错了，按实测改。
+> **同时修正本版的错误估计**：本文前一版曾写"宽索引体积约为原始日志的 1/3~1/2"，实测是 **111%**（contentless）。估算错了，按实测改。
 
 ---
 
@@ -1199,7 +1246,9 @@ graph LR
 - **ADR-2 核心抽象是 Site 图（Node/Port/Link），不是设备清单也不是命令**：能力的真实约束在链路上；联调的本质是拓扑关系与跨跳寻址。
 - **ADR-3 MCP 不是主形态，仅可选 shim**：MCP 绑死"MCP 客户端"宿主，且工具调用不可 shell 组合、不可 CI 回放、不可 grep。核心永远是可执行文件，`embsite mcp serve` 放到 M4 之后。
 - **ADR-4 构建纳入范围，但只做适配器 + 能力分级**：不做编译系统封装；FULL/PARTIAL/UNSUPPORTED 三级，禁止静默跳过（§5.2）。
-- **ADR-5 危险操作双层拒绝**：site 的 `safety` + CLI 校验；默认 dry-run，需 `--confirm <token>`。物理不可回滚的操作（PLC 写、擦全片、option bytes）必须人给 token。
+- ~~**ADR-5 危险操作双层拒绝**~~ → **Superseded by §5.6（v0.6）**。
+  原方案要求人敲 `embsite confirm <nonce>`，已撤销，理由见 §5.6.0（会造成两个控制平面、且审批结果回不到 agent 循环）。
+  现行模型：**审批只在 harness**，embsite 只做 ①硬边界校验（`safe_range`/`max_flash_per_run`，永开）②静态部署策略（`open`/`guarded`/`readonly`）③审计留痕；写操作默认 dry-run，需 `--execute` + `--reason`。
 - **ADR-6 运行时数据用 SQLite，不用文件树也不用数据库服务器**（§6.2）；jsonl 为交换格式。
 - **ADR-7 拓扑校验前置**：所有命令先 `site.load` + 快速一致性检查，拓扑不合法直接 `exit 35`，不进入硬件阶段——避免"参数错了但硬件在乱动"。
 - **ADR-8 归档写 Obsidian 纯文件**：不引入插件依赖、不依赖 API，任何能写文件的进程都能归档。
@@ -1412,7 +1461,12 @@ CREATE TABLE archives(                                    -- ★ 冷层指针
 -- CREATE VIRTUAL TABLE events_fts USING fts5(text, content='', tokenize='unicode61');
 ```
 
+> **主键约定（R-04）**：`id INTEGER PRIMARY KEY` 是 rowid，仅库内使用；`uuid` 是唯一对外标识。
+> 二者职责不重叠——`id` 可以随 vacuum/重建变化，`uuid` 永不变。
+
 > 注意 `db prune` **不删** `runs` / `asserts` / `annotations` / `relations`；只删热层 `events` 并把 `archives` 指针写好。这是"指数增长仍可查"的实现基础。
+> ⚠️ 已知问题：`prune` 删 `events` 后，`asserts.evidence` 里指向 `events.seq` 的引用会悬空。
+> 修法是在 `prune` 时把 evidence **冻结**成内联快照（保留 `seq` + payload 摘要 + stream 偏移），待 R-33 处理。
 
 ---
 
@@ -1420,3 +1474,6 @@ CREATE TABLE archives(                                    -- ★ 冷层指针
 
 **v0.5 相对 v0.3 的三处实质性修正**：① 原始日志不再逐行进 `events`（§5.4）；② §5.6 权限模型整节重写，撤销"人敲 CLI 确认"的方案；③ 新增 §6.5 关联与查询，回答"复盘怎么查、日志怎么关联"。
 **v0.6 相对 v0.5**：④ 定名 `embsite`；⑤ 新增 §5.1.4.2 从代码生成 addressing；⑥ 新增 §6.5.5 FTS5 实测结论。
+**v0.6.1（实现期修订，2026-12-02）**：⑦ §5.1.2 补 `host ↔ probe` 的 service 豁免（否则示例自身烧不了 mcu）；
+⑧ R-01~R-06 定稿：`physical.segment`、补 `mcu.rs485` 链路、`addressing.via` 必填 + `mirror_max_age_ms`、
+主键定为 rowid + `uuid` 对外标识、addressing 走独立文件 + include、ADR-5 标 Superseded、新增退出码 39 `STALE_MIRROR`。

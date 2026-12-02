@@ -1,0 +1,29 @@
+# 期望错误码：TOPO_BAD_RANGE
+# 由 _gen_fixtures.py 从 embsite.selftest.CASES 生成，请勿手改
+site: pts
+nodes:
+  host:
+    kind: host
+  plc:
+    kind: plc
+    ports:
+      eth0:
+        role: slave
+        ip: "192.168.1.10"
+links:
+  - id: eth
+    a: host
+    b: "plc.eth0"
+    services:
+      - read
+addressing:
+  - name: "p.range"
+    via: direct
+    target:
+      slave: 1
+      func: 6
+      addr: 32
+      count: 1
+    safe_range:
+      min: 50
+      max: 10

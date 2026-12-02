@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "embsite"
+version = "0.0.1"
+description = "An agent-agnostic embedded site toolkit with replayable evidence."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "The embsite Authors" }]
+keywords = ["embedded", "swd", "rtt", "stm32", "esp32", "modbus", "plc", "hil", "agent"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+]
+dependencies = []
+
+[project.optional-dependencies]
+# YAML 是唯一需要第三方包的路径（标准库没有 YAML 解析器）。
+# core 的 selftest / JSON 路径不依赖它，见 docs/ARCHITECTURE.md §9。
+yaml = ["PyYAML>=6"]
+dev = ["pytest>=8", "PyYAML>=6"]
+
+[project.scripts]
+embsite = "embsite.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "packages" }
+
+[tool.setuptools.packages.find]
+where = ["packages"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
