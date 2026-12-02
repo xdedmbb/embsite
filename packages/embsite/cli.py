@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import platform
 import sys
 from typing import Any, Callable
@@ -36,57 +37,166 @@ def _emit(payload: dict[str, Any], as_json: bool, human: Callable[[dict[str, Any
         human(payload)
 
 
-# ---------------------------------------------------------------- doctor
-def _tool_state(name: str) -> dict[str, str]:
-    """单态探测：只报"在不在 PATH 上"。
+# ---------------------------------------------------------------- doctor / tool
+def _resolve_lock(args: argparse.Namespace):
+    from . import toolchain as tcm
 
-    R-31 的三态（on-path / declared / missing）要等 bench.lock 落地，
-    这里先不假装有，免得给错建议。
+    explicit = getattr(args, "lock", None)
+    if explicit:
+        p = pathlib.Path(explicit)
+        return p, tcm.load_lock(p)
+    found = tcm.discover_lock()
+    if found is None:
+        return None, []
+    return found, tcm.load_lock(found)
+
+
+def _probe_all(args: argparse.Namespace):
+    """只探测 lock 里声明过的东西。
+
+    刻意不硬编码"常见工具清单"：embsite 不替任何人决定该装什么，
+    声明了就算数，没声明就不查（否则会在没装 Keil 的机器上永远报红）。
     """
-    from shutil import which
+    from . import toolchain as tcm
 
-    path = which(name)
-    return {"tool": name, "state": "on-path" if path else "missing", "path": path or ""}
+    lock_path, tcs = _resolve_lock(args)
+    plat = tcm.current_platform()
+    return lock_path, tcs, plat, tcm.resolve_all(tcm.declared_tools(tcs), tcs, plat)
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import toolchain as tcm
     from .site.loader import yaml_backend
 
+    lock_path, tcs, plat, resolutions = _probe_all(args)
     backend = yaml_backend()
-    yaml_state = {
-        "tool": "yaml",
-        "state": "on-path" if backend == "pyyaml" else "declared",
-        "path": "PyYAML" if backend == "pyyaml" else "内置严格子集解析器（零依赖；锚点/块标量会要求安装 PyYAML）",
-    }
+
+    checks: list[dict[str, Any]] = [
+        {
+            "tool": "python",
+            "state": "on-path" if sys.version_info >= (3, 11) else "missing",
+            "path": sys.executable,
+        },
+        {
+            "tool": "yaml",
+            "state": "on-path" if backend == "pyyaml" else "declared",
+            "path": "PyYAML" if backend == "pyyaml" else "内置严格子集解析器（零依赖）",
+        },
+    ]
+    for r in resolutions:
+        entry = r.to_dict()
+        if r.state == "missing":
+            plan = tcm.install_plan(r.tool, plat)
+            if plan:
+                entry["plan"] = plan
+        checks.append(entry)
+
+    counts: dict[str, int] = {}
+    for c in checks:
+        counts[c["state"]] = counts.get(c["state"], 0) + 1
+    # stale 与 missing 都表示"用不了"：前者是声明过期，后者是真没装
+    broken = [c["tool"] for c in checks if c["state"] in ("missing", "stale")]
 
     result = {
         "embsite": __version__,
         "contract": CONTRACT_VERSION,
-        "python": platform.python_version(),
-        "platform": platform.system(),
-        "checks": [
-            {
-                "tool": "python",
-                "state": "on-path" if sys.version_info >= (3, 11) else "missing",
-                "path": sys.executable,
-            },
-            yaml_state,
-            _tool_state("west"),
-            _tool_state("openocd"),
-        ],
-        "toolchains": {"state": "not-configured", "note": "R-31：bench.lock 尚未实现"},
+        "python_version": platform.python_version(),
+        "platform": plat,
+        "lock": str(lock_path) if lock_path else None,
+        "yaml_backend": backend,
+        "checks": checks,
+        "counts": counts,
+        "broken": broken,
     }
-    ok = all(c["state"] in ("on-path", "declared") for c in result["checks"] if c["tool"] == "python")
+    ok = not broken
 
     def human(env: dict[str, Any]) -> None:
         r = env["result"]
-        print(f"embsite {r['embsite']}  contract v{r['contract']}")
-        print(f"python  {r['python']}  {r['platform']}")
+        print(f"embsite {r['embsite']}  contract v{r['contract']}  platform={r['platform']}")
+        print(f"lock: {r['lock'] or '（未找到 lock：只检查 embsite 自身，不猜你装了什么）'}")
         for c in r["checks"]:
-            mark = {"on-path": "ok", "declared": "declared", "missing": "missing"}[c["state"]]
-            print(f"  {mark:9} {c['tool']:10} {c['path']}")
+            tc = f"  [{c['toolchain']}]" if c.get("toolchain") else ""
+            print(f"  {c['state']:14} {c['tool']:22} {c.get('path') or '-'}{tc}")
+            if c.get("note"):
+                print(f"                 {c['note']}")
+            for cmd in c.get("plan") or []:
+                print(f"                 plan: {cmd}")
+        if r["broken"]:
+            print(f"\n不可用 {len(r['broken'])} 项：{', '.join(r['broken'])}")
+        else:
+            print("\n全部可用")
 
     _emit(envelope("doctor", ok=ok, result=result), args.json, human)
+    return int(Exit.OK if ok else Exit.TOOL_MISSING)
+
+
+def cmd_tool_list(args: argparse.Namespace) -> int:
+    lock_path, tcs, plat, resolutions = _probe_all(args)
+    result = {
+        "platform": plat,
+        "lock": str(lock_path) if lock_path else None,
+        "toolchains": [
+            {
+                "name": tc.name,
+                "provides": list(tc.provides),
+                "platform": list(tc.platform) if tc.platform else None,
+                "version": tc.version,
+                "executable": tc.executable,
+                "venv": tc.venv,
+                "activate": tc.activate,
+            }
+            for tc in tcs
+        ],
+        "resolved": [r.to_dict() for r in resolutions],
+    }
+
+    def human(env: dict[str, Any]) -> None:
+        r = env["result"]
+        print(f"lock: {r['lock'] or '（未找到）'}   platform={r['platform']}")
+        for tc in r["toolchains"]:
+            where = tc["executable"] or tc["venv"] or tc["activate"] or "-"
+            plat_tag = ",".join(tc["platform"]) if tc["platform"] else "any"
+            print(f"  {tc['name']:16} provides={tc['provides']} platform={plat_tag}")
+            print(f"    {where}")
+        for res in r["resolved"]:
+            print(f"  {res['state']:14} {res['tool']:22} {res.get('path') or '-'}")
+
+    _emit(envelope("tool.list", ok=True, result=result), args.json, human)
+    return int(Exit.OK)
+
+
+def cmd_tool_env(args: argparse.Namespace) -> int:
+    """打印这个工具需要的 PATH/env，以及调用前缀。
+
+    这是"agent 非交互也能用重工具链"的出口：
+    适配器拿 argv_prefix + path 直接 subprocess，不必 source 任何 shell 配置。
+    """
+    from . import toolchain as tcm
+
+    _, tcs = _resolve_lock(args)
+    r = tcm.resolve(args.tool, tcs)
+    result = {
+        "tool": r.tool,
+        "state": r.state,
+        "path": r.path,
+        "toolchain": r.toolchain,
+        "argv_prefix": list(r.argv_prefix),
+        "env": r.env,
+        "note": r.note,
+    }
+    ok = r.state in ("on-path", "declared", "other-platform")
+
+    def human(env: dict[str, Any]) -> None:
+        rr = env["result"]
+        print(f"{rr['tool']}: {rr['state']}  {rr.get('path') or ''}".rstrip())
+        if rr.get("note"):
+            print(f"  note: {rr['note']}")
+        for k, v in rr["env"].items():
+            print(f"  export {k}={v}")
+        if rr["argv_prefix"]:
+            print("  argv prefix: " + " ".join(rr["argv_prefix"]))
+
+    _emit(envelope("tool.env", ok=ok, result=result), args.json, human)
     return int(Exit.OK if ok else Exit.TOOL_MISSING)
 
 
@@ -208,9 +318,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"embsite {__version__} (contract v{CONTRACT_VERSION})")
     sub = p.add_subparsers(dest="command", required=True)
 
-    d = sub.add_parser("doctor", help="诊断本机环境")
+    d = sub.add_parser("doctor", help="诊断本机环境（含工具链解析）")
     d.add_argument("--json", action="store_true")
+    d.add_argument("--lock", help="显式指定 embsite.lock.yaml；默认从当前目录自动发现")
     d.set_defaults(func=cmd_doctor)
+
+    tool_p = sub.add_parser("tool", help="工具链解析（只给路径，不代装）")
+    tool_sub = tool_p.add_subparsers(dest="tool_command", required=True)
+
+    tl = tool_sub.add_parser("list", help="列出 lock 里声明的工具链及解析结果")
+    tl.add_argument("--json", action="store_true")
+    tl.add_argument("--lock")
+    tl.set_defaults(func=cmd_tool_list)
+
+    te = tool_sub.add_parser("env", help="打印某个工具需要的 PATH/env 与调用前缀")
+    te.add_argument("tool")
+    te.add_argument("--json", action="store_true")
+    te.add_argument("--lock")
+    te.set_defaults(func=cmd_tool_env)
 
     s = sub.add_parser("selftest", help="无硬件自检")
     s.add_argument("--json", action="store_true")

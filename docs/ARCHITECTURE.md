@@ -96,7 +96,8 @@ L3 契约层  怎么调、怎么判成功  命令行语法、JSON schema、退�
 ### 非目标（明确不做）
 
 - ❌ 不做 IDE / GUI（不可 CI、不可回放）
-- ❌ 不接管工具链安装（`doctor` 只诊断 + 给安装命令，不代跑安装器）
+- ❌ 不接管工具链安装（`doctor` 只诊断 + 给安装命令，不代跑安装器）；
+  重工具链（Zephyr SDK / ESP-IDF / Keil…）**只在 `embsite.lock.yaml` 里记路径**，不打包不下载（§5.7）
 - ❌ 不做 RTOS 调试器（不与 GDB 抢地盘，需要时 `embsite gdb` 转交）
 - ❌ 不把 MCP 当主形态（ADR-3）
 - ❌ **不做电源/继电器自动化**（延后；自动上电复位设备普及度低，不值得污染 schema）
@@ -134,6 +135,7 @@ embsite/
 ├── AGENTS.md                     # 通用 agent 入口（Codex/Cursor 系）
 ├── LICENSE                       # Apache-2.0
 ├── CONTRIBUTING.md               # 上述 5 条纪律
+├── embsite.lock.yaml             # ★ 重工具链的路径与变量（§5.7），只记"在哪"
 ├── .gitignore                    # ★ 拦截 *.db / runs/ / artifacts/
 │
 ├── packages/embsite/              # ★ 唯一实现层
@@ -857,6 +859,60 @@ $ embsite data write --site line3 --point vfd.freq --value 25 --json
 > ② 静态策略（`open` / `guarded` / `readonly`）可被部署者一键锁定；
 > ③ 每一次物理操作都留下可追的审计记录。
 > **"要不要做"始终由 harness 与人决定；"怎么做才不超出物理边界"由 embsite 保证。**
+
+---
+
+### 5.7 契约六：重工具链只声明，不集成
+
+**原则**：embsite 永远不打包、不下载、不安装别人家的工具链。
+
+| 类别 | 例子 | 归属 |
+|---|---|---|
+| **重工具链** | Zephyr SDK / west / ESP-IDF、Keil、IAR、STM32Cube、PlatformIO、各家的 arm-gcc | **只在 lock 里记路径与环境变量**；装不装、怎么装、什么版本，是使用者的事 |
+| **协议实现** | Modbus PDU / CRC / 字节序、SWD 命令序列、RTU 帧 | **embsite 自己实现** —— 轻、且是核心价值 |
+| **自身依赖** | pyserial / pymodbus / pyocd（仅在对应适配器里） | pip 可选 extra；缺失 → `exit 30` + 给命令 |
+
+理由很直接：Zephyr SDK 解压后 1.5 GB、ESP-IDF 装一次要跑几十个包管理器动作。
+把它们塞进本项目的安装流程，等于把"换机 5 分钟恢复"这条第一目标变成谎话。
+
+**`embsite.lock.yaml` 就是"东西在哪"的唯一登记处**（R-08 里叫 `bench.lock`）：
+只有 `executable` / `venv` / `activate` / `path_prepend` / `env`，**没有下载源、没有安装器**。
+
+```yaml
+toolchains:
+  zephyr-4.4:
+    platform: linux
+    provides: [west]
+    venv: ~/zephyrproject/.venv            # 自动拼出 <venv>/bin/west，并注入 PATH/VIRTUAL_ENV
+    env:
+      ZEPHYR_SDK_INSTALL_DIR: ~/zephyr-sdk-1.0.1
+  zephyr-sdk:
+    platform: linux
+    provides: [arm-zephyr-eabi-gcc]
+    path_prepend: [~/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin]   # 35 条工具链里只声明要用的那条
+  esp-idf:
+    platform: linux
+    provides: [idf.py]
+    activate: ~/esp/esp-idf/export.sh      # 环境由它自己算出来，embsite 不复制这套逻辑
+```
+
+**解析结果分五种状态**（比 R-31 提的三态多两个，因为这两种情况给错建议最坑人）：
+
+| 状态 | 含义 | 该怎么报告 |
+|---|---|---|
+| `declared` | lock 里有声明，路径真实存在 | 可用；**优先于 PATH** |
+| `on-path` | 没声明，但 PATH（含 `path_prepend`）上找到了 | 可用 |
+| `other-platform` | 声明的平台不是当前平台 | **不算缺失**，不提示安装 |
+| `stale` | 声明了但路径/激活脚本没了 | **改 lock 里的路径，别重装** |
+| `missing` | 既没声明也不在 PATH | 这才给安装命令（`doctor` 的 `plan`） |
+
+前四种都算"没问题"。`doctor` 只在出现 `stale`/`missing` 时非零退出。
+
+**为什么这条重要**：`west` 装在 venv 里、`ZEPHYR_SDK_INSTALL_DIR` 又挂在
+`~/.bashrc` 的交互式守卫之后 —— agent 的非交互调用**根本看不到它们**（R-31）。
+lock + `embsite tool env <tool>` 给出的是自包含的 `path` 与 `env`，
+适配器直接 `subprocess(argv_prefix + [path] + args, env=env)`，
+**既不 source 你的 shell 配置，也不需要你改 `.bashrc`**。
 
 ---
 

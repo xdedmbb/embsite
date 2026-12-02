@@ -1,0 +1,31 @@
+# 示例：Windows / STM32 侧的工具链声明
+#
+# embsite 只读这个文件里的「路径与环境变量」，
+# **不下载、不安装、不校验版本**。装什么、怎么装是你的选择。
+#
+# 用法：把本文件复制到项目根目录并改名为 embsite.lock.yaml，
+# 或者用 `embsite doctor --lock <本文件>` 直接指定。
+
+toolchains:
+  keil-mdk:
+    platform: win32
+    provides: [UV4]
+    # 改成你自己的安装路径
+    executable: C:/Keil_v5/UV4/UV4.exe
+    # Keil 的 GUI 构建器退出码不可靠，能力是 PARTIAL（§5.2）
+    version: "5.x"
+
+  stlink-tools:
+    platform: win32
+    provides: [st-flash, st-info]
+    # ST-Link 官方工具包自带 CLI；装好后通常在这个目录
+    path_prepend:
+      - C:/Program Files (x86)/STMicroelectronics/STM32 ST-LINK Utility
+    executable: C:/Program Files (x86)/STMicroelectronics/STM32 ST-LINK Utility/ST-LINK_CLI.exe
+
+  arm-none-eabi:
+    platform: win32
+    provides: [arm-none-eabi-gcc]
+    # 例如 STM32CubeIDE 自带的工具链目录
+    path_prepend:
+      - C:/ST/STM32CubeIDE_1.16.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.12.3.rel1.win32_1.0.0.202410221118/tools/bin

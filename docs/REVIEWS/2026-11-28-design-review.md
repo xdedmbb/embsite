@@ -267,6 +267,30 @@ build.begin.toolchain = {
 **关联**：R-08（L0 环境层）· R-29（harness 注入，同一类"静默退化"）· R-21（契约机检）·
 §3 纪律 4（sites 禁绝对路径 —— `toolchains` 段正是它的配套出口）
 
+#### 实现状态（2026-12-02）：已落地
+
+`embsite.lock.yaml` + `embsite tool list|env` + `doctor` 五态解析已提交（commit `5832849` 之后）。
+落地时比本条建议多出两个状态，因为这两种情况给错建议最坑人：
+
+| 状态 | 含义 | embsite 的动作 |
+|---|---|---|
+| `declared` | 声明了且路径存在 | 可用，优先于 PATH |
+| `on-path` | 未声明但 `path_prepend`/PATH 命中 | 可用 |
+| `other-platform` | 声明的是别的平台 | **不算缺失**，不给安装命令 |
+| `stale` | 声明了但路径/激活脚本已不存在 | 提示**改路径**，明确不重装 |
+| `missing` | 既未声明也不在 PATH | 才给 `plan` 安装命令 |
+
+验收结果（WSL 实跑，未 source 任何脚本、未激活 venv）：
+
+```
+$ wsl -e bash -c "command -v west"        → MISSING
+$ wsl -e python3 -m embsite doctor --lock examples/lock/wsl-zephyr.yaml
+  declared  west                /home/zhu/zephyrproject/.venv/bin/west   [zephyr-4.4]
+  on-path   arm-zephyr-eabi-gcc /home/zhu/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin/...  [zephyr-sdk]
+```
+
+**R-31 关闭。**
+
 ---
 
 ## 5. 开工顺序建议

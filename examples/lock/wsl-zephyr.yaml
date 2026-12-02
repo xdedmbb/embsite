@@ -1,0 +1,34 @@
+# 示例：WSL / Zephyr 侧的工具链声明
+#
+# 关键点：Zephyr 的 `west` 装在一个 venv 里，且 ZEPHYR_SDK_INSTALL_DIR
+# 挂在 ~/.bashrc 的**交互式守卫之后** —— agent 的非交互调用根本看不到它。
+# 所以这里把它声明成「路径 + 环境变量」，而不是依赖 shell 初始化。
+#
+# 用法：复制到 WSL 侧的项目根目录并改名为 embsite.lock.yaml，
+# 或者 `embsite doctor --lock /mnt/e/.../examples/lock/wsl-zephyr.yaml`
+
+toolchains:
+  zephyr-4.4:
+    platform: linux
+    provides: [west]
+    # west 就在 venv 里；声明 venv 后，embsite 会自动拼出 <venv>/bin/west
+    # 并注入 PATH / VIRTUAL_ENV，不需要 source activate
+    venv: ~/zephyrproject/.venv
+    env:
+      ZEPHYR_SDK_INSTALL_DIR: ~/zephyr-sdk-1.0.1
+      ZEPHYR_BASE: ~/zephyrproject/zephyr
+    version: "4.4.0"
+
+  zephyr-sdk:
+    platform: linux
+    provides: [arm-zephyr-eabi-gcc]
+    # SDK 1.0.1 里装了 35 条工具链（arm / aarch64 / riscv / xtensa-esp32 ...），
+    # **一条都不在 PATH 上**。只声明你要用的那一条的 bin 目录即可：
+    # 换板子（比如 ESP32 的 xtensa）就改这一行。
+    path_prepend:
+      - ~/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin
+    version: "1.0.1"
+
+  openocd:
+    provides: [openocd]
+    # 不写 platform 表示任何平台都适用；不写路径表示走 path_prepend / PATH

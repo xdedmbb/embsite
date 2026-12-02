@@ -270,6 +270,46 @@ def run() -> dict[str, Any]:
         }
     )
 
+    # 4. 工具链解析的三种关键状态（不碰文件系统、不依赖 PATH）
+    import sys
+
+    from .toolchain import Toolchain, resolve
+
+    plat = "win32" if sys.platform.startswith("win") else "linux"
+    other_plat = "linux" if plat == "win32" else "win32"
+
+    checks.append(
+        {
+            "name": "toolchain.declared",
+            "ok": resolve(
+                "python",
+                [Toolchain(name="py", provides=("python",), executable=sys.executable)],
+                plat,
+            ).state
+            == "declared",
+            "detail": "声明了绝对路径 -> declared",
+        }
+    )
+    checks.append(
+        {
+            "name": "toolchain.other_platform",
+            "ok": resolve(
+                "west",
+                [Toolchain(name="z", provides=("west",), platform=(other_plat,))],
+                plat,
+            ).state
+            == "other-platform",
+            "detail": "别平台的条目不算缺失，不该建议重装",
+        }
+    )
+    checks.append(
+        {
+            "name": "toolchain.missing",
+            "ok": resolve("no-such-tool-embsite-selftest", [], plat).state == "missing",
+            "detail": "既没声明也不在 PATH 上 -> missing",
+        }
+    )
+
     failed = [c for c in checks if not c["ok"]]
     return {
         "ok": not failed,

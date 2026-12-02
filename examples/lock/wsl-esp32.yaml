@@ -1,0 +1,22 @@
+# 示例：WSL / ESP32（ESP-IDF）侧的声明
+#
+# ESP-IDF 是典型的「重工具链，且环境由它自己的脚本算出」：
+# export.sh 会设置 IDF_PATH、PATH、以及一堆工具版本变量。
+#
+# embsite 不复制它的环境逻辑，也不改你的 .bashrc，
+# 而是给出一条**自包含**的调用前缀，让 agent 的非交互调用和人在终端里敲的走同一条路：
+#
+#   bash -c 'set -e; source "~/esp/esp-idf/export.sh"; exec "$@"' -- idf.py build
+#
+# 拿到这条前缀的方式：
+#   embsite tool env idf.py --lock examples/lock/wsl-esp32.yaml --json
+
+toolchains:
+  esp-idf:
+    platform: linux
+    provides: [idf.py, esptool.py]
+    # 改成你的真实路径；不存在时 doctor 会报 stale 并让你改这里，而不是让你重装
+    activate: ~/esp/esp-idf/export.sh
+    env:
+      IDF_PATH: ~/esp/esp-idf
+    version: "5.x"
